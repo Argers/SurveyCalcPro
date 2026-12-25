@@ -1,0 +1,10 @@
+# 打包临时目录与 Python 缓存
+build/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# 本地临时日志
+*.log
+fault.log
