@@ -198,7 +198,20 @@ def main():
     std_menu.close()
     print("[11] 输入框标准右键菜单中文 OK", flush=True)
 
-    print("selftest OK | GUI 实例化 / 公式 / 表格编辑 / 复制粘贴 / 导入导出 / 换算 / 帮助与F1 / 右键粘贴 / 中文菜单 全部通过")
+    # 12. A→B 几何关系示意图实时刷新与渲染
+    assert w.diagram.result is not None
+    assert abs(w.diagram.result.horizontal - 100.0) < 1e-6
+    for ed, v in zip((w.a_x, w.a_y, w.a_z, w.b_x, w.b_y, w.b_z),
+                     ("0", "0", "100", "100", "50", "80")):
+        ed.setText(v)
+    app.processEvents()
+    assert w.diagram.result is not None and abs(w.diagram.result.dz + 20.0) < 1e-9
+    w.diagram.resize(800, 240)
+    app.processEvents()
+    assert w.diagram.grab().width() > 100
+    print("[12] 几何关系示意图实时刷新 OK", flush=True)
+
+    print("selftest OK | GUI 实例化 / 公式 / 表格编辑 / 复制粘贴 / 导入导出 / 换算 / 帮助与F1 / 右键粘贴 / 中文菜单 / 几何示意图 全部通过")
     app.quit()
 
 

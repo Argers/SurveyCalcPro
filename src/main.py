@@ -34,6 +34,7 @@ from core import (  # noqa: E402
     read_excel_inputs, write_input_template, write_results_excel,
 )
 from help_content import HELP_TEXT, build_help_html  # noqa: E402
+from diagram import GeometryDiagram  # noqa: E402
 
 APP_ID = "SurveyCalcPro.Enterprise.v1.0"
 WINDOW_TITLE = "SurveyCalcPro  测量坐标反算专业版"
@@ -448,7 +449,8 @@ class MainWindow(QMainWindow):
             grid.addWidget(cell, r, c)
             self.manual_result_labels[key] = v
         rv.addLayout(grid)
-        rv.addStretch(1)
+        self.diagram = GeometryDiagram()
+        rv.addWidget(self.diagram, 1)
 
         out_row = QHBoxLayout()
         b_copy = QPushButton("复制结果")
@@ -541,6 +543,7 @@ class MainWindow(QMainWindow):
         d["ratio"].setText(r.grade_ratio)
         d["angle_deg"].setText(self._fmt(r.slope_angle_deg, 6))
         d["angle_dms"].setText(r.slope_angle_dms)
+        self.diagram.set_result(r, self._decimals, self.coord_mode)
         self.status.showMessage(
             f"A→B 计算完成  |  平距 {self._fmt(r.horizontal)} m  |  "
             f"斜距 {self._fmt(r.slope)} m  |  方位角 {r.azimuth_dms}  |  "
