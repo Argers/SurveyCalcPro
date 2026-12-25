@@ -201,7 +201,8 @@ build.bat                 :: 一键打包为 SurveyCalcPro.exe
 
 | 版本 | 说明 | 链接 |
 |---|---|---|
-| v1.0.1（最新） | 新增 A→B 实时几何关系示意图、12 项自检 | [Release v1.0.1](https://github.com/Argers/SurveyCalcPro/releases/tag/v1.0.1) |
+| v1.0.2（最新） | 优化示意图标签布局：高差标签不再盖线、其余标签按箭头方向调整、修正方位角弧方向 | [Release v1.0.2](https://github.com/Argers/SurveyCalcPro/releases/tag/v1.0.2) |
+| v1.0.1 | 新增 A→B 实时几何关系示意图、12 项自检 | [Release v1.0.1](https://github.com/Argers/SurveyCalcPro/releases/tag/v1.0.1) |
 | v1.0.0 | 首发：坐标反算、换算、Excel 批量、帮助页与 F1、中文菜单 | [Release v1.0.0](https://github.com/Argers/SurveyCalcPro/releases/tag/v1.0.0) |
 
 > 发行版附件中的 `Usage_Guide.txt`、`Analysis_Report.md`、`Sample_Input_Data.xlsx`、`Sample_Output_Result.xlsx` 为 GitHub 上传编码兼容的 ASCII 文件名，内容分别对应仓库中的中文原名文件。
@@ -232,7 +233,7 @@ A：平距为 0，坡度趋于无穷，坡角按 `±90°` 处理，方位角记�
 
 ## 经验教训与分析报告
 
-完整的需求回溯、系统设计、8 起故障的「现象 → 定位 → 根因 → 修复 → 防回归」五段式分析、14 条可复用工程规范与三层验收体系，见 [分析报告.md](分析报告.md)。
+完整的需求回溯、系统设计、8 起故障的「现象 → 定位 → 根因 → 修复 → 防回归」五段式分析、15 条可复用工程规范与三层验收体系，见 [分析报告.md](分析报告.md)。
 
 其中最具代表性的几条：
 
