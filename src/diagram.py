@@ -2,12 +2,14 @@
 """A→B 几何关系实时示意图（平面投影 + 高程剖面），供手动计算页显示。
 
 完全由 QPainter 矢量绘制，支持高 DPI 与窗口缩放；数值随计算结果实时刷新。
+所有数值标签由 _LabelLayout 动态排布：自动避开几何线与其他文字，
+斜距标签随坡角旋转并与斜距线平行放置。
 """
 
 from __future__ import annotations
 
 import math
-from typing import Optional
+from typing import Iterable, List, Optional, Sequence, Tuple
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPen
@@ -29,6 +31,100 @@ WHITE = QColor("#FFFFFF")
 RED = QColor("#C0504D")
 
 
+class _LabelLayout:
+    """标签避让布局器：在候选位置中挑选不压几何线、不与其他文字重叠的位置。"""
+
+    def __init__(self, bounds: QRectF) -> None:
+        self.bounds = bounds
+        self.lines: List[Tuple[float, float, float, float]] = []
+        self.rects: List[QRectF] = []
+        self.unresolved = 0   # 无法找到完全无冲突位置的标签数（用于自检）
+        self.unresolved_names: List[Tuple[str, int]] = []
+
+    def add_line(self, a: QPointF, b: QPointF) -> None:
+        self.lines.append((float(a.x()), float(a.y()), float(b.x()), float(b.y())))
+
+    def add_poly(self, pts: Sequence[QPointF]) -> None:
+        for a, b in zip(pts, pts[1:]):
+            self.add_line(a, b)
+
+    def add_rect(self, rect: QRectF) -> None:
+        self.rects.append(QRectF(rect))
+
+    @staticmethod
+    def _seg_hits_rect(ax: float, ay: float, bx: float, by: float, r: QRectF) -> bool:
+        """Liang-Barsky 线段-矩形相交检测（含线段完全落在矩形内的情况）。"""
+        x0, y0, x1, y1 = r.left(), r.top(), r.right(), r.bottom()
+        dx, dy = bx - ax, by - ay
+        t0, t1 = 0.0, 1.0
+        for p, q in ((-dx, ax - x0), (dx, x1 - ax), (-dy, ay - y0), (dy, y1 - ay)):
+            if abs(p) < 1e-12:
+                if q < 0:
+                    return False
+            else:
+                t = q / p
+                if p < 0:
+                    if t > t1:
+                        return False
+                    t0 = max(t0, t)
+                else:
+                    if t < t0:
+                        return False
+                    t1 = min(t1, t)
+        return True
+
+    def _conflicts(self, rect: QRectF, margin: float) -> int:
+        rr = rect.adjusted(-margin, -margin, margin, margin)
+        score = 0
+        for ax, ay, bx, by in self.lines:
+            if self._seg_hits_rect(ax, ay, bx, by, rr):
+                score += 2
+        for other in self.rects:
+            if rr.intersects(other):
+                score += 3
+        if not self.bounds.contains(rr):
+            score += 10
+        return score
+
+    def pick(self, size: Tuple[float, float], candidates: Iterable[Tuple[float, float]],
+             margin: float = 1.0, name: str = "") -> QRectF:
+        """返回第一个完全无冲突的候选矩形；都冲突时返回冲突分最低的。"""
+        w, h = size
+        best: Optional[QRectF] = None
+        best_score = 10 ** 9
+        for cx, cy in candidates:
+            rect = QRectF(cx - w / 2, cy - h / 2, w, h)
+            score = self._conflicts(rect, margin)
+            if score == 0:
+                return rect
+            if score < best_score:
+                best_score, best = score, rect
+        assert best is not None
+        if best_score > 0:
+            self.unresolved += 1
+            self.unresolved_names.append((name, best_score))
+        return best
+
+    @staticmethod
+    def grid(rect: QRectF, preferred: Tuple[float, float],
+             size: Tuple[float, float] = (0.0, 0.0),
+             step_x: float = 12.0, step_y: float = 10.0) -> List[Tuple[float, float]]:
+        """按到偏好位置的距离排序的网格候选点，按标签尺寸内缩，保证不越界。"""
+        inset_x = size[0] / 2 + 4.0
+        inset_y = size[1] / 2 + 4.0
+        pts: List[Tuple[float, float]] = []
+        x = rect.left() + inset_x
+        while x <= rect.right() - inset_x:
+            y = rect.top() + inset_y
+            while y <= rect.bottom() - inset_y:
+                pts.append((x, y))
+                y += step_y
+            x += step_x
+        px, py = preferred
+        pts.sort(key=lambda pt: (pt[0] - px) ** 2 + (pt[1] - py) ** 2)
+        return pts
+
+
 class GeometryDiagram(QWidget):
     """显示两点之间的平面方位关系与高程剖面关系，并标注全部计算数值。"""
 
@@ -38,6 +134,10 @@ class GeometryDiagram(QWidget):
         self.result: Optional[CalcResult] = None
         self.decimals = 3
         self.coord_mode = "survey"
+        self.layout_issues = 0       # 最近一次绘制中未解决的标签冲突数
+        self.layout_details: List[Tuple[str, int]] = []
+        self.slope_line_angle = 0.0  # 斜距线角度（度）
+        self.slope_label_angle = 0.0 # 斜距标签旋转角度（度）
         self.setMinimumHeight(260)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setToolTip("A→B 几何关系示意图：左为平面投影与方位角，右为高程剖面与坡度坡角")
@@ -61,36 +161,59 @@ class GeometryDiagram(QWidget):
     # ------------------------------------------------------------------
     @staticmethod
     def _font(size: float, bold: bool = False) -> QFont:
-        f = QFont("Microsoft YaHei UI", int(round(size)))
+        f = QFont("Microsoft YaHei UI")
+        f.setPointSizeF(float(size))
         f.setBold(bold)
         return f
 
     @staticmethod
-    def _pill(p: QPainter, x: float, y: float, text: str, fg: QColor,
-              bg: QColor = WHITE, border: Optional[QColor] = None,
-              size: float = 9, bold: bool = False, align: str = "center") -> QRectF:
-        """带浅底圆角框的标签，避免文字压在几何线条上"""
+    def _pill_size(text: str, size: float = 9, bold: bool = False) -> Tuple[float, float]:
         f = GeometryDiagram._font(size, bold)
-        p.setFont(f)
         fm = QFontMetricsF(f)
-        tw = fm.horizontalAdvance(text)
-        th = fm.height()
-        pad_x, pad_y = 7.0, 3.0
-        w = tw + pad_x * 2
-        h = th + pad_y * 2
-        if align == "center":
-            left = x - w / 2
-        elif align == "right":
-            left = x - w
+        return fm.horizontalAdvance(text) + 14.0, fm.height() + 6.0
+
+    @staticmethod
+    def _draw_pill(p: QPainter, rect: QRectF, text: str, fg: QColor,
+                   bg: QColor = WHITE, border: Optional[QColor] = None,
+                   size: float = 9, bold: bool = False, angle: float = 0.0) -> None:
+        """带浅底圆角框的标签；angle 不为 0 时绕中心旋转（如与斜距线平行）。"""
+        f = GeometryDiagram._font(size, bold)
+        p.save()
+        p.setFont(f)
+        if angle:
+            p.translate(rect.center())
+            p.rotate(angle)
+            local = QRectF(-rect.width() / 2, -rect.height() / 2, rect.width(), rect.height())
         else:
-            left = x
-        rect = QRectF(left, y - h / 2, w, h)
+            local = rect
         p.setPen(QPen(border or QColor("#D4E2F0"), 1.0))
         p.setBrush(QBrush(bg))
-        p.drawRoundedRect(rect, 4, 4)
+        p.drawRoundedRect(local, 4, 4)
         p.setPen(QPen(fg, 1.0))
-        p.drawText(rect, Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter, text)
-        return rect
+        p.drawText(local, Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter, text)
+        p.restore()
+
+    @staticmethod
+    def _rotated_aabb(cx: float, cy: float, w: float, h: float, angle: float) -> QRectF:
+        rad = math.radians(angle)
+        ca, sa = abs(math.cos(rad)), abs(math.sin(rad))
+        hw = (w * ca + h * sa) / 2
+        hh = (w * sa + h * ca) / 2
+        return QRectF(cx - hw, cy - hh, hw * 2, hh * 2)
+
+    @staticmethod
+    def _text_rect(p: QPainter, x: float, y: float, text: str, size: float = 9,
+                   bold: bool = False, align: str = "left") -> QRectF:
+        f = GeometryDiagram._font(size, bold)
+        tw = QFontMetricsF(f).horizontalAdvance(text)
+        th = 28.0
+        if align == "right":
+            left = x - tw
+        elif align == "center":
+            left = x - tw / 2
+        else:
+            left = x
+        return QRectF(left, y - th / 2, tw, th)
 
     @staticmethod
     def _text(p: QPainter, x: float, y: float, text: str, color: QColor,
@@ -109,7 +232,7 @@ class GeometryDiagram(QWidget):
 
     @staticmethod
     def _dot(p: QPainter, pt: QPointF, color: QColor, label: str,
-             radius: float = 7.5, label_offset: tuple = (0, -15)) -> None:
+             radius: float = 7.5, label_offset: tuple = (0, -15)) -> QRectF:
         p.setPen(QPen(WHITE, 2.0))
         p.setBrush(QBrush(color))
         p.drawEllipse(pt, radius, radius)
@@ -119,12 +242,13 @@ class GeometryDiagram(QWidget):
         lh = fm.height() + 2
         lx = pt.x() + label_offset[0] - lw / 2
         ly = pt.y() + label_offset[1] - lh / 2
+        rect = QRectF(lx, ly, lw, lh)
         p.setPen(QPen(QColor("#C8D5E3"), 1.0))
         p.setBrush(QBrush(WHITE))
-        p.drawRoundedRect(QRectF(lx, ly, lw, lh), 3, 3)
+        p.drawRoundedRect(rect, 3, 3)
         p.setPen(QPen(color, 1.0))
-        p.drawText(QRectF(lx, ly, lw, lh),
-                   Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter, label)
+        p.drawText(rect, Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter, label)
+        return rect
 
     @staticmethod
     def _line(p: QPainter, a: QPointF, b: QPointF, color: QColor,
@@ -146,6 +270,8 @@ class GeometryDiagram(QWidget):
     # 主绘制入口
     # ------------------------------------------------------------------
     def paintEvent(self, event) -> None:
+        self.layout_issues = 0
+        self.layout_details = []
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         w, h = self.width(), self.height()
@@ -185,8 +311,8 @@ class GeometryDiagram(QWidget):
                        SLATE, 11, False, "center")
             return
 
-        # 左右分区：平面 38%，剖面 62%
-        left_w = body.width() * 0.38
+        # 左右分区：平面 42%，剖面 58%
+        left_w = body.width() * 0.42
         right_x = body.x() + left_w
         right_w = body.width() - left_w
         p.setPen(QPen(QColor("#E2EAF2"), 1.0))
@@ -199,91 +325,128 @@ class GeometryDiagram(QWidget):
     # 左：平面投影（俯视图，正北朝上）
     # ------------------------------------------------------------------
     def _draw_plan(self, p: QPainter, rect: QRectF, r: CalcResult) -> None:
-        self._text(p, rect.x() + 8, rect.y() + 14, "平面投影（俯视）", NAVY, 9.5, True)
+        title = "平面投影（俯视）"
+        self._text(p, rect.x() + 8, rect.y() + 14, title, NAVY, 9.5, True)
+        layout = _LabelLayout(rect)
+        layout.add_rect(self._text_rect(p, rect.x() + 8, rect.y() + 14, title, 9.5, True))
 
         cx = rect.center().x()
-        cy = rect.y() + rect.height() * 0.62
-        rad = max(28.0, min(rect.width() * 0.30, rect.height() * 0.36))
+        cy = rect.y() + rect.height() * 0.60
+        rad = max(28.0, min(rect.width() * 0.28, rect.height() * 0.32))
 
-        # 十字方位基准线
+        # 十字方位基准线（缩短下限以避开底部平距标签）
+        h_line_a, h_line_b = QPointF(cx - rad * 1.05, cy), QPointF(cx + rad * 1.0, cy)
+        v_line_a, v_line_b = QPointF(cx, cy - rad * 1.18), QPointF(cx, cy + rad * 0.72)
         p.setPen(QPen(QColor("#E0E8F0"), 1.0, Qt.PenStyle.DashLine))
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawLine(QPointF(cx - rad * 1.25, cy), QPointF(cx + rad * 1.25, cy))
-        p.drawLine(QPointF(cx, cy - rad * 1.20), QPointF(cx, cy + rad * 1.20))
+        p.drawLine(h_line_a, h_line_b)
+        p.drawLine(v_line_a, v_line_b)
+        layout.add_line(h_line_a, h_line_b)
+        layout.add_line(v_line_a, v_line_b)
 
-        # 指北针
-        north_y = cy - rad * 1.20
+        # 指北针与方位标识
+        north_y = cy - rad * 1.18
         self._arrow(p, QPointF(cx, north_y + 20), QPointF(cx, north_y), NAVY, 1.8, 7)
-        self._text(p, cx, north_y - 10, "N 北", NAVY, 8.5, True, "center")
-        self._text(p, cx + rad * 1.25 + 4, cy, "E 东", SLATE, 8, False, "left")
+        layout.add_line(QPointF(cx, north_y + 20), QPointF(cx, north_y))
+        n_txt = "N 北"
+        e_txt = "E 东"
+        self._text(p, cx, north_y - 11, n_txt, NAVY, 8.5, True, "center")
+        self._text(p, cx + rad * 1.0 + 4, cy, e_txt, SLATE, 8, False, "left")
+        layout.add_rect(self._text_rect(p, cx, north_y - 11, n_txt, 8.5, True, "center"))
+        layout.add_rect(self._text_rect(p, cx + rad * 1.0 + 4, cy, e_txt, 8, False))
 
-        # 方位角圆弧（自正北顺时针转到 AB′；用采样折线绘制，方向完全可控）
+        # 方位角圆弧（自正北顺时针转到 AB′；采样折线，方向完全可控）
         az = r.azimuth_deg
-        arc_r = rad * 0.38
+        arc_r = rad * 0.30
+        arc_pts: List[QPointF] = []
         if az >= 0.2:
             steps = max(8, int(round(min(az, 359.8) / 3)))
-            prev = QPointF(cx, cy - arc_r)
-            p.setPen(QPen(GOLD, 1.8))
-            p.setBrush(Qt.BrushStyle.NoBrush)
+            arc_pts.append(QPointF(cx, cy - arc_r))
             for i in range(1, steps + 1):
                 a = -math.pi / 2 + math.radians(min(az, 359.8)) * i / steps
-                cur = QPointF(cx + arc_r * math.cos(a), cy + arc_r * math.sin(a))
-                self._line(p, prev, cur, GOLD, 1.8)
-                prev = cur
+                arc_pts.append(QPointF(cx + arc_r * math.cos(a), cy + arc_r * math.sin(a)))
+            p.setPen(QPen(GOLD, 1.8))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            for a, b in zip(arc_pts, arc_pts[1:]):
+                self._line(p, a, b, GOLD, 1.8)
+            layout.add_poly(arc_pts)
 
         # A → B′ 水平投影方向（屏幕坐标：北向上，东向右）
         theta = math.radians(az)
-        bx = cx + rad * math.sin(theta)
-        by = cy - rad * math.cos(theta)
-        b_pt = QPointF(bx, by)
-        a_pt = QPointF(cx, cy)
-
-        # 方位角标签目标位置（移到 A→B′ 延长线外侧，并约束在绘图区内）
         ux, uy = math.sin(theta), -math.cos(theta)
-        az_x = max(rect.x() + 74, min(rect.right() - 74, bx + ux * 46 + 30))
-        az_y = max(rect.y() + 36, min(rect.bottom() - 60, by + uy * 46 - 8))
+        bx, by = cx + rad * ux, cy + rad * uy
+        b_pt, a_pt = QPointF(bx, by), QPointF(cx, cy)
 
         # ΔX / ΔY 分量折线（A → (cx, by) → B′）
         corner = QPointF(cx, by)
         self._line(p, a_pt, corner, BLUE, 1.3, Qt.PenStyle.DashLine)
         self._line(p, corner, b_pt, BLUE, 1.3, Qt.PenStyle.DashLine)
-        dx_sign = "北" if r.dx >= 0 else "南"
-        dy_sign = "东" if r.dy >= 0 else "西"
-        if abs(r.dx) > 1e-9:
-            self._pill(p, cx - 52, (cy + by) / 2 + 12,
-                       f"ΔX {self._signed(r.dx)} ({dx_sign})",
-                       BLUE, WHITE, QColor("#C7DCEB"), 8)
-        if abs(r.dy) > 1e-9:
-            dy_x = (cx + bx) / 2
-            dy_y = by - 16
-            if abs(dy_y - az_y) < 28 and abs(dy_x - az_x) < 130:
-                dy_y = by + 20   # 与方位角标签冲突时移到分量虚线另一侧
-            self._pill(p, dy_x, dy_y,
-                       f"ΔY {self._signed(r.dy)} ({dy_sign})",
-                       BLUE, WHITE, QColor("#C7DCEB"), 8)
+        layout.add_line(a_pt, corner)
+        layout.add_line(corner, b_pt)
 
         # 水平投影主向量
         self._arrow(p, a_pt, b_pt, NAVY, 2.6, 9)
-        self._dot(p, a_pt, NAVY, "A", 7.0, (-16, 12))
-        self._dot(p, b_pt, GOLD, "B′", 7.0, (18 if ux >= 0 else -18, -12))
+        layout.add_line(a_pt, b_pt)
 
-        # 方位角数值随箭头方向移到 A→B′ 延长线外侧，避开 B′ 与分量标签
-        az_txt = f"方位角 Az {self._f(az, 4)}°"
-        self._pill(p, az_x, az_y, az_txt, GOLD, GOLD_LIGHT, GOLD, 8.5, True)
-
+        # 底部固定信息区（平距 + 方位角度分秒），作为障碍避免其他标签压入
         d_txt = f"平距 D = {self._f(r.horizontal)} m"
-        self._pill(p, cx, rect.bottom() - 34, d_txt, NAVY, WHITE, QColor("#C7DCEB"), 9, True)
-        self._text(p, cx, rect.bottom() - 12,
-                   f"方位角 {r.azimuth_dms}", SLATE, 8.5, False, "center")
+        dms_txt = f"方位角 {r.azimuth_dms}"
+        d_size = self._pill_size(d_txt, 8.5, True)
+        d_rect = QRectF(cx - d_size[0] / 2, rect.bottom() - 44, d_size[0], d_size[1])
+        layout.add_rect(d_rect)
+        layout.add_rect(self._text_rect(p, cx, rect.bottom() - 12, dms_txt, 8, False, "center"))
+
+        # 点标签（优先靠近点，加入障碍）
+        a_off = (-16, 14) if uy < 0 else (-16, -14)
+        b_off = (18, -12) if ux >= 0 else (-18, -12)
+        layout.add_rect(self._dot(p, a_pt, NAVY, "A", 7.0, a_off))
+        layout.add_rect(self._dot(p, b_pt, GOLD, "B′", 7.0, b_off))
+
+        # 动态标签：先放分量标签，再放方位角标签（按偏好位置 + 全区域网格候选）
+        dx_sign = "北" if r.dx >= 0 else "南"
+        dy_sign = "东" if r.dy >= 0 else "西"
+        if abs(r.dx) > 1e-9:
+            txt = f"ΔX {self._signed(r.dx)} ({dx_sign})"
+            pref = (cx - 52, (cy + by) / 2 + 12)
+            sz = self._pill_size(txt, 7.5)
+            rect_dx = layout.pick(sz, _LabelLayout.grid(rect, pref, sz), name="ΔX")
+            self._draw_pill(p, rect_dx, txt, BLUE, WHITE, QColor("#C7DCEB"), 7.5)
+            layout.add_rect(rect_dx)
+        if abs(r.dy) > 1e-9:
+            txt = f"ΔY {self._signed(r.dy)} ({dy_sign})"
+            pref = ((cx + bx) / 2, by - 16 if uy < 0 else by + 20)
+            sz = self._pill_size(txt, 7.5)
+            rect_dy = layout.pick(sz, _LabelLayout.grid(rect, pref, sz), name="ΔY")
+            self._draw_pill(p, rect_dy, txt, BLUE, WHITE, QColor("#C7DCEB"), 7.5)
+            layout.add_rect(rect_dy)
+
+        az_txt = f"方位角 Az {self._f(az, 4)}°"
+        pref_az = (bx + ux * 46 + 30, by + uy * 46 - 8)
+        az_size = self._pill_size(az_txt, 7.5, True)
+        rect_az = layout.pick(az_size, _LabelLayout.grid(rect, pref_az, az_size), name="方位角Az")
+        self._draw_pill(p, rect_az, az_txt, GOLD, GOLD_LIGHT, GOLD, 7.5, True)
+        layout.add_rect(rect_az)
+
+        self._draw_pill(p, d_rect, d_txt, NAVY, WHITE, QColor("#C7DCEB"), 8.5, True)
+        self._text(p, cx, rect.bottom() - 12, dms_txt, SLATE, 8, False, "center")
+        self.layout_issues += layout.unresolved
+        self.layout_details.extend(layout.unresolved_names)
 
     # ------------------------------------------------------------------
     # 右：高程剖面（侧视图）
     # ------------------------------------------------------------------
     def _draw_profile(self, p: QPainter, rect: QRectF, r: CalcResult) -> None:
-        self._text(p, rect.x() + 8, rect.y() + 14, "高程剖面（侧视）", NAVY, 9.5, True)
+        title = "高程剖面（侧视）"
+        self._text(p, rect.x() + 8, rect.y() + 14, title, NAVY, 9.5, True)
+        layout = _LabelLayout(rect)
+        layout.add_rect(self._text_rect(p, rect.x() + 8, rect.y() + 14, title, 9.5, True))
 
-        pad_l = 62.0
-        pad_r = 168.0   # 为右侧「高差 ΔZ」标签留出完整空间，避免覆盖 B′→B 垂直线
+        # 右上角坡度汇总卡片作为障碍
+        card_x, card_y, card_w, card_h = rect.right() - 106, rect.y() + 6, 100, 66
+        layout.add_rect(QRectF(card_x, card_y, card_w, card_h))
+
+        pad_l = 56.0
+        pad_r = 172.0   # 右侧留出「高差 ΔZ」与「B′ (水平投影)」的完整空间
         ax = rect.x() + pad_l
         ay = rect.y() + rect.height() * 0.68
         base_len = max(90.0, rect.width() - pad_l - pad_r)
@@ -300,87 +463,134 @@ class GeometryDiagram(QWidget):
             h_px = max(48.0, min(rect.height() * 0.42, 120.0))
             b_pt = QPointF(ax, ay - h_px if r.dz > 0 else ay + h_px)
             self._arrow(p, a_pt, b_pt, GOLD, 3.0, 9)
-            self._dot(p, a_pt, NAVY, "A", 7.5, (-16, 14))
-            self._dot(p, b_pt, GOLD, "B", 7.5, (-16, -14))
-            self._pill(p, ax + 18, (ay + b_pt.y()) / 2,
-                       f"高差 ΔZ = {self._signed(r.dz)} m", NAVY, WHITE,
-                       QColor("#C7DCEB"), 9, True, align="left")
+            layout.add_line(a_pt, b_pt)
+            layout.add_rect(self._dot(p, a_pt, NAVY, "A", 7.5, (-16, 14)))
+            layout.add_rect(self._dot(p, b_pt, GOLD, "B", 7.5, (-16, -14)))
+            dz_txt = f"高差 ΔZ = {self._signed(r.dz)} m"
+            dz_size = self._pill_size(dz_txt, 9, True)
+            pref = (ax + 18 + dz_size[0] / 2, (ay + b_pt.y()) / 2)
+            dz_rect = layout.pick(dz_size, _LabelLayout.grid(rect, pref, dz_size), name="高差ΔZ垂直")
+            self._draw_pill(p, dz_rect, dz_txt, NAVY, WHITE, QColor("#C7DCEB"), 9, True)
             self._text(p, rect.center().x(), rect.bottom() - 14,
                        "平距 D = 0，坡角按 ±90° 处理", SLATE, 9, False, "center")
+            self.layout_issues += layout.unresolved
+            self.layout_details.extend(layout.unresolved_names)
             return
 
         # 水平/垂直比例：常规坡度 1:1 显示，超限时等比压缩并提示
         slope_px = (r.dz / r.horizontal) * base_len
         max_h = rect.height() * 0.40
         scaled = abs(slope_px) > max_h
-        if scaled:
-            factor = max_h / abs(slope_px)
-            h_px = slope_px * factor
-        else:
-            h_px = slope_px
+        h_px = slope_px * (max_h / abs(slope_px)) if scaled else slope_px
         b_pt = QPointF(b2.x(), ay - h_px)
 
-        # 地面基准虚线
-        self._line(p, QPointF(rect.x() + 12, ay), QPointF(rect.right() - 12, ay),
-                   QColor("#C8D5E3"), 1.2, Qt.PenStyle.DashLine)
+        # 地面基准虚线（止于 B′ 之前，不穿过右侧高差标签区）
+        ground_a, ground_b = QPointF(rect.x() + 12, ay), QPointF(b2.x() - 4, ay)
+        self._line(p, ground_a, ground_b, QColor("#C8D5E3"), 1.2, Qt.PenStyle.DashLine)
+        layout.add_line(ground_a, ground_b)
 
-        # 平距（水平投影）
+        # 平距（水平投影）、高差（垂直）、斜距（A→B 主线）
         self._arrow(p, a_pt, b2, BLUE, 2.6, 9)
-        # 高差（垂直）
         self._arrow(p, b2, b_pt, NAVY, 2.2, 8)
-        # 斜距（A→B 主线）
         self._arrow(p, a_pt, b_pt, GOLD, 3.2, 10)
+        layout.add_line(a_pt, b2)
+        layout.add_line(b2, b_pt)
+        layout.add_line(a_pt, b_pt)
 
-        # 坡角弧
+        # 坡角弧（采样折线，纳入障碍）
         visual_deg = math.degrees(math.atan2(-h_px, base_len))
         arc_r = 42.0
-        arc_box = QRectF(ax - arc_r, ay - arc_r, arc_r * 2, arc_r * 2)
+        arc_pts: List[QPointF] = []
+        steps = max(6, int(round(abs(visual_deg) / 2)))
+        for i in range(steps + 1):
+            a_rad = (math.radians(-visual_deg) if h_px >= 0 else 0.0) + \
+                    math.radians(visual_deg) * i / steps
+            arc_pts.append(QPointF(ax + arc_r * math.cos(a_rad), ay + arc_r * math.sin(a_rad)))
         p.setPen(QPen(GOLD, 1.8))
         p.setBrush(Qt.BrushStyle.NoBrush)
-        span = int(round(abs(visual_deg) * 16))
-        if visual_deg > 0:
-            p.drawArc(arc_box, -span, span)
-        elif visual_deg < 0:
-            p.drawArc(arc_box, 0, span)
+        for a, b in zip(arc_pts, arc_pts[1:]):
+            self._line(p, a, b, GOLD, 1.8)
+        layout.add_poly(arc_pts)
 
-        # 三点
-        self._dot(p, a_pt, NAVY, "A", 7.5, (-18, 14))
-        self._dot(p, b_pt, GOLD, "B", 7.5, (18, -14))
+        # 三点与点标签
+        layout.add_rect(self._dot(p, a_pt, NAVY, "A", 7.5, (-18, 14)))
+        b_off = (18, -14) if (h_px >= 0 or b_pt.y() > rect.bottom() - 26) else (18, 18)
+        layout.add_rect(self._dot(p, b_pt, GOLD, "B", 7.5, b_off))
         p.setPen(QPen(BLUE, 1.4))
         p.setBrush(QBrush(WHITE))
         p.drawEllipse(b2, 4.5, 4.5)
-        self._text(p, b2.x() + 6, b2.y() + (24 if h_px >= 0 else -24),
-                   "B′ (水平投影)", BLUE, 8, False, "left")
+        b2_txt = "B′ (水平投影)"
+        b2_anchor = QPointF(b2.x() + 6, b2.y() + (24 if h_px >= 0 else -24))
+        self._text(p, b2_anchor.x(), b2_anchor.y(), b2_txt, BLUE, 8, False, "left")
+        layout.add_rect(self._text_rect(p, b2_anchor.x(), b2_anchor.y(), b2_txt, 8, False))
 
-        # 斜距标签（按箭头方向移到斜线外侧上方/下方，并靠右避开坡角标签）
-        t = 0.66
-        sx = a_pt.x() + (b_pt.x() - a_pt.x()) * t
-        sy = a_pt.y() + (b_pt.y() - a_pt.y()) * t
+        # ① 斜距标签：随坡角旋转，与斜距线平行，沿斜线法线外侧自适应偏移
+        s_txt = f"斜距 S = {self._f(r.slope)} m"
+        s_w, s_h = self._pill_size(s_txt, 9, True)
         ang = math.atan2(b_pt.y() - a_pt.y(), b_pt.x() - a_pt.x())
-        nx, ny = math.sin(ang), -math.cos(ang)
-        side = 1 if h_px >= 0 else -1
-        self._pill(p, sx + nx * 24 * side, sy + ny * 24 * side,
-                   f"斜距 S = {self._f(r.slope)} m", GOLD, GOLD_LIGHT, GOLD, 9, True)
+        ang_deg = math.degrees(ang)
+        self.slope_line_angle = ang_deg
+        nx, ny = math.sin(ang), -math.cos(ang)   # 指向斜线上方（屏幕坐标）的单位法线
+        side_pref = 1 if h_px >= 0 else -1       # 放在斜线外侧（远离夹角）
+        half_hh = (s_w * abs(math.sin(ang)) + s_h * abs(math.cos(ang))) / 2
+        s_cands: List[Tuple[float, float]] = []
+        for t in (0.56, 0.68, 0.44, 0.78, 0.32, 0.86, 0.22):
+            px = a_pt.x() + (b_pt.x() - a_pt.x()) * t
+            py = a_pt.y() + (b_pt.y() - a_pt.y()) * t
+            for side in (side_pref, -side_pref):
+                for gap in (9.0, 20.0, 32.0):
+                    dist = half_hh + gap
+                    s_cands.append((px + nx * dist * side, py + ny * dist * side))
+        s_rect = layout.pick((s_w, s_h), s_cands, name="斜距S")
+        self._draw_pill(p, s_rect, s_txt, GOLD, GOLD_LIGHT, GOLD, 9, True, ang_deg)
+        self.slope_label_angle = ang_deg
+        layout.add_rect(self._rotated_aabb(s_rect.center().x(), s_rect.center().y(),
+                                           s_w, s_h, ang_deg))
 
-        # 平距标签按箭头方向贴近基线、略微右移；高差标签左对齐置于垂直线右侧不盖线
-        self._pill(p, a_pt.x() + base_len * 0.62, ay + (16 if h_px >= 0 else -16),
-                   f"平距 D = {self._f(r.horizontal)} m", BLUE, WHITE, QColor("#C7DCEB"), 9, True)
-        dz_label = f"高差 ΔZ = {self._signed(r.dz)} m"
-        self._pill(p, b2.x() + 16, (b2.y() + b_pt.y()) / 2,
-                   dz_label, NAVY, WHITE, QColor("#C7DCEB"), 8.5, True, align="left")
-        self._pill(p, ax + 56, ay + (-46 if h_px >= 0 else 56),
-                   "坡角 α = " + self._signed(r.slope_angle_deg, 6) + "°",
-                   GOLD, WHITE, GOLD, 8.5, True)
+        # ② 坡角 α 标签：围绕坡角弧外侧动态选址
+        alpha_txt = "坡角 α = " + self._signed(r.slope_angle_deg, 6) + "°"
+        pref_alpha = (ax + 56, ay + (-46 if h_px >= 0 else 56))
+        alpha_size = self._pill_size(alpha_txt, 8.5, True)
+        alpha_rect = layout.pick(alpha_size,
+                                 _LabelLayout.grid(rect, pref_alpha, alpha_size), name="坡角α")
+        self._draw_pill(p, alpha_rect, alpha_txt, GOLD, WHITE, GOLD, 8.5, True)
+        layout.add_rect(alpha_rect)
 
-        # 右上角坡度汇总卡片（避开高差与投影标注）
-        card_x = rect.right() - 106
-        card_y = rect.y() + 6
+        # ③ 平距 D 标签：沿基线方向动态选址，贴近基线
+        d_txt = f"平距 D = {self._f(r.horizontal)} m"
+        pref_d = (a_pt.x() + base_len * 0.62, ay + (16 if h_px >= 0 else -16))
+        d_cands: List[Tuple[float, float]] = []
+        for t in (0.62, 0.45, 0.75, 0.30, 0.85, 0.20):
+            for off in ((16, 30, -18) if h_px >= 0 else (-16, -30, 18)):
+                d_cands.append((a_pt.x() + base_len * t, ay + off))
+        d_size = self._pill_size(d_txt, 9, True)
+        d_cands.extend(_LabelLayout.grid(rect, pref_d, d_size))
+        d_rect = layout.pick(d_size, d_cands, name="平距D")
+        self._draw_pill(p, d_rect, d_txt, BLUE, WHITE, QColor("#C7DCEB"), 9, True)
+        layout.add_rect(d_rect)
+
+        # ④ 高差 ΔZ 标签：垂直线右侧/左侧动态选址，绝不盖住 B′→B 线
+        dz_txt = f"高差 ΔZ = {self._signed(r.dz)} m"
+        dz_w, dz_h = self._pill_size(dz_txt, 8.5, True)
+        dz_cands: List[Tuple[float, float]] = []
+        for side in (1, -1):
+            for gap in (14.0, 26.0, 40.0):
+                cx_dz = b2.x() + side * (gap + dz_w / 2)
+                for t in (0.5, 0.32, 0.68, 0.18, 0.82):
+                    dz_cands.append((cx_dz, b2.y() + (b_pt.y() - b2.y()) * t))
+        dz_cands.extend(_LabelLayout.grid(
+            rect, (b2.x() + 16 + dz_w / 2, (b2.y() + b_pt.y()) / 2), (dz_w, dz_h)))
+        dz_rect = layout.pick((dz_w, dz_h), dz_cands, name="高差ΔZ")
+        self._draw_pill(p, dz_rect, dz_txt, NAVY, WHITE, QColor("#C7DCEB"), 8.5, True)
+        layout.add_rect(dz_rect)
+
+        # 右上角坡度汇总卡片
         p.setPen(QPen(QColor("#D4E2F0"), 1.0))
         p.setBrush(QBrush(WHITE))
-        p.drawRoundedRect(QRectF(card_x, card_y, 100, 66), 6, 6)
+        p.drawRoundedRect(QRectF(card_x, card_y, card_w, card_h), 6, 6)
         p.setFont(self._font(8.5, True))
         p.setPen(QPen(NAVY, 1.0))
-        p.drawText(QRectF(card_x + 6, card_y + 3, 88, 16),
+        p.drawText(QRectF(card_x + 6, card_y + 3, card_w - 12, 16),
                    Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter, "坡度汇总")
         self._text(p, card_x + 50, card_y + 28,
                    f"i = {self._f(r.grade, 6)}", NAVY, 8.5, True, "center")
@@ -392,3 +602,5 @@ class GeometryDiagram(QWidget):
         if scaled:
             self._text(p, rect.center().x(), rect.bottom() - 10,
                        "注：高差垂直比例已缩放，数值标注为真实值", RED, 8, False, "center")
+        self.layout_issues += layout.unresolved
+        self.layout_details.extend(layout.unresolved_names)

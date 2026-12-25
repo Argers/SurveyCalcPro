@@ -5,7 +5,7 @@
 - **免安装单文件**：下载 [SurveyCalcPro.exe](https://github.com/Argers/SurveyCalcPro/releases/latest) 双击即用，无需 Python 环境
 - **现代商务风界面**：高 DPI 矢量绘制、统一山峰测量主题图标（文件图标 / 窗口图标 / 任务栏图标一致）
 - **全中文交互**：内置 Qt 简体中文语言包，包括输入框与文本框的标准右键菜单
-- **可回归验证**：12 项自动化功能自检 + 6 张界面预览图 + exe 成品验收
+- **可回归验证**：13 项自动化功能自检 + 16 组原生平台标签零冲突验收 + 6 张界面预览图 + exe 成品验收
 
 ---
 
@@ -172,7 +172,8 @@ SurveyCalcPro/
    ├─ gen_help.py             帮助文本同步脚本
    ├─ icon_generator.py       山峰线条主题图标生成脚本
    ├─ style.qss               商务风界面样式
-   ├─ selftest.py             12 项自动化功能自检
+   ├─ selftest.py             13 项自动化功能自检
+   ├─ verify_layout.py        原生平台 16 组场景标签零冲突验收
    ├─ capture_preview.py      界面预览图生成脚本
    └─ verify_exe.py           exe 成品启动与窗口渲染验收
 ```
@@ -187,7 +188,8 @@ SurveyCalcPro/
 python -m pip install -r requirements.txt
 cd src
 python core.py            :: 核心算法自检
-python selftest.py        :: 12 项 GUI / 公式 / 表格 / Excel / 帮助 / 示意图自检
+python selftest.py        :: 13 项 GUI / 公式 / 表格 / Excel / 帮助 / 示意图自检
+python verify_layout.py   :: 原生平台 16 组坐标×尺寸场景标签零冲突验收
 python capture_preview.py :: 生成 6 张界面预览图
 cd ..
 build.bat                 :: 一键打包为 SurveyCalcPro.exe
@@ -201,7 +203,8 @@ build.bat                 :: 一键打包为 SurveyCalcPro.exe
 
 | 版本 | 说明 | 链接 |
 |---|---|---|
-| v1.0.2（最新） | 优化示意图标签布局：高差标签不再盖线、其余标签按箭头方向调整、修正方位角弧方向 | [Release v1.0.2](https://github.com/Argers/SurveyCalcPro/releases/tag/v1.0.2) |
+| v1.0.3（最新） | 示意图改为动态标签避让布局，零压线零重叠；斜距文字随坡角旋转并与斜线平行 | [Release v1.0.3](https://github.com/Argers/SurveyCalcPro/releases/tag/v1.0.3) |
+| v1.0.2 | 优化示意图标签布局：高差标签不再盖线、其余标签按箭头方向调整、修正方位角弧方向 | [Release v1.0.2](https://github.com/Argers/SurveyCalcPro/releases/tag/v1.0.2) |
 | v1.0.1 | 新增 A→B 实时几何关系示意图、12 项自检 | [Release v1.0.1](https://github.com/Argers/SurveyCalcPro/releases/tag/v1.0.1) |
 | v1.0.0 | 首发：坐标反算、换算、Excel 批量、帮助页与 F1、中文菜单 | [Release v1.0.0](https://github.com/Argers/SurveyCalcPro/releases/tag/v1.0.0) |
 
@@ -233,7 +236,7 @@ A：平距为 0，坡度趋于无穷，坡角按 `±90°` 处理，方位角记�
 
 ## 经验教训与分析报告
 
-完整的需求回溯、系统设计、8 起故障的「现象 → 定位 → 根因 → 修复 → 防回归」五段式分析、15 条可复用工程规范与三层验收体系，见 [分析报告.md](分析报告.md)。
+完整的需求回溯、系统设计、8 起故障的「现象 → 定位 → 根因 → 修复 → 防回归」五段式分析、16 条可复用工程规范与三层验收体系，见 [分析报告.md](分析报告.md)。
 
 其中最具代表性的几条：
 

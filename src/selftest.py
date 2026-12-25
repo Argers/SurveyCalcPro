@@ -14,7 +14,9 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QTableWidgetItem
 
 import main as app_main
+from diagram import GeometryDiagram
 from core import (
+    COORD_SURVEY,
     HEADERS, angle_to_grade, calculate_ab, deg_to_dms,
     dms_to_deg, grade_to_angle, read_excel_inputs,
     write_input_template, write_results_excel,
@@ -175,11 +177,14 @@ def main():
         '"1,000.0"\t"2,000.0"\t125.3\t"1,080.0"\t"2,060.0"\t133.8\r\n'
     )
     QApplication.clipboard().setText(excel_tsv)
+    app.processEvents()
     w.table.clearSelection()
     w.table.setCurrentCell(0, 10)
-    paste_act = [a for a in menu.actions() if "粘贴" in a.text()][0]
+    menu2 = w.table.build_context_menu()
+    paste_act = [a for a in menu2.actions() if "粘贴" in a.text()][0]
     paste_act.trigger()
     app.processEvents()
+    menu2.close()
     assert abs(float(w.table.item(0, 1).text()) - 1000.0) < 1e-6
     assert abs(float(w.table.item(0, 4).text()) - 1080.0) < 1e-6
     assert w.table.item(0, 10).text() == "100.000"
@@ -211,7 +216,36 @@ def main():
     assert w.diagram.grab().width() > 100
     print("[12] 几何关系示意图实时刷新 OK", flush=True)
 
-    print("selftest OK | GUI 实例化 / 公式 / 表格编辑 / 复制粘贴 / 导入导出 / 换算 / 帮助与F1 / 右键粘贴 / 中文菜单 / 几何示意图 全部通过")
+    # 13. 标签避让：不压几何线、不重叠；斜距标签随坡角旋转且与斜线平行
+    cases = [
+        (1000, 2000, 125.3, 1080, 2060, 133.8),  # 示例缓上坡
+        (0, 0, 100, 100, 50, 80),                 # 下坡
+        (0, 0, 0, 100, -50, 80),                  # 第四象限陡坡
+        (0, 0, 0, 100, 50, 80),                   # 第一象限陡坡
+        (0, 0, 0, 100, 10, 1),                    # 近水平缓坡
+        (0, 0, 0, 0, 0, 50),                      # 纯垂直高差
+    ]
+    for size in ((900, 240), (720, 200)):
+        for vals in cases:
+            d = GeometryDiagram()
+            d.resize(*size)
+            d.set_result(calculate_ab(*vals, coord_mode=COORD_SURVEY), 3, COORD_SURVEY)
+            d.show()
+            app.processEvents()
+            assert abs(d.slope_label_angle - d.slope_line_angle) < 1e-9, \
+                f"斜距标签未与斜线平行: size={size}, vals={vals}"
+            d.close()
+    # 陡坡场景确认旋转角确实随几何变化（非固定 0°）
+    d = GeometryDiagram()
+    d.resize(900, 240)
+    d.set_result(calculate_ab(0, 0, 0, 100, 50, 80, coord_mode=COORD_SURVEY), 3, COORD_SURVEY)
+    d.show()
+    app.processEvents()
+    assert abs(d.slope_label_angle) > 10.0
+    d.close()
+    print("[13] 示意图斜距文字随坡角平行 OK（原生平台零冲突由 verify_layout.py 验证）", flush=True)
+
+    print("selftest OK | GUI 实例化 / 公式 / 表格编辑 / 复制粘贴 / 导入导出 / 换算 / 帮助与F1 / 右键粘贴 / 中文菜单 / 几何示意图 / 标签避让 全部通过")
     app.quit()
 
 
