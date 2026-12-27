@@ -81,9 +81,11 @@
      成果表自带标题、深蓝表头、斑马纹、冻结表头与筛选。
 
 六、任务栏图标说明
-  程序使用独立的山峰测量主题图标，窗口图标、任务栏图标与
+  程序使用坐标网格与青色 A→B 斜距线主题图标，窗口图标、任务栏图标与
   SurveyCalcPro.exe 文件图标完全一致（Windows 已绑定独立 AppUserModelID）。
-  图标文件位于 assets\app_icon.ico（含 16~256 多尺寸）。
+  图标文件位于 assets\app_icon.ico（含 16~256 多尺寸），
+  源图为 assets\app_icon_source.png；更换图标只需替换源图后运行
+  python src\icon_generator.py 并重新打包。
 
 七、目录结构
   SurveyCalcPro.exe          主程序（双击运行，无需安装）

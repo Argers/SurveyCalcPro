@@ -8,3 +8,6 @@ __pycache__/
 # 本地临时日志
 *.log
 fault.log
+
+# 宿主预览元数据
+*.miora

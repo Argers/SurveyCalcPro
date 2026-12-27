@@ -1,0 +1,18 @@
+{
+  "_说明": "修改 a、b 的 X/Y/Z 后保存，再运行 python render_diagram.py 即可重渲染示意图",
+  "coord_mode": "survey",
+  "decimals": 3,
+  "width": 900,
+  "height": 240,
+  "scale": 2,
+  "a": [
+    1000.0,
+    2000.0,
+    125.3
+  ],
+  "b": [
+    1080.0,
+    2060.0,
+    133.8
+  ]
+}

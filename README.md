@@ -58,7 +58,7 @@
 | 批量处理 | Excel `.xlsx` 模板下载、导入、19 列成果导出（带标题、冻结表头、筛选、斑马纹） |
 | 表格编辑 | 双击编辑、右键菜单、Ctrl+C/V、Delete 删行、Backspace 清除、插入行、自动重算 |
 | 程序内帮助 | 第 4 个「帮助」标签，按 **F1** 直达；8 章节目录、关键词查找、字号缩放、全文复制、打开外部 txt |
-| 图标与本地化 | 线条山峰主题多尺寸 ICO，任务栏独立 AppUserModelID；Qt 标准菜单全中文 |
+| 图标与本地化 | 坐标网格 / 青色斜距线主题多尺寸 ICO（源图 `assets/app_icon_source.png`），任务栏独立 AppUserModelID；Qt 标准菜单全中文 |
 
 ---
 
@@ -170,7 +170,7 @@ SurveyCalcPro/
    ├─ diagram.py              QPainter 实时几何关系示意图
    ├─ help_content.py         由 使用说明.txt 自动同步的内嵌帮助文本
    ├─ gen_help.py             帮助文本同步脚本
-   ├─ icon_generator.py       山峰线条主题图标生成脚本
+   ├─ icon_generator.py       由 app_icon_source.png 生成多尺寸图标的脚本
    ├─ style.qss               商务风界面样式
    ├─ selftest.py             13 项自动化功能自检
    ├─ verify_layout.py        原生平台 16 组场景标签零冲突验收
